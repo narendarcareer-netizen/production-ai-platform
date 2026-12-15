@@ -1,9 +1,8 @@
 """Weighted canary routing across model versions.
 
-The pick is a stable hash of the request id, so the same request id
-always lands on the same version (retry-safe, debuggable) while traffic
-as a whole splits by the configured weights. This is how you ship a new
-model to 10% of traffic and watch its metrics before going to 100%.
+The pick is a stable hash of the request id, so a retried request lands
+on the same version it started on, while traffic overall splits by the
+configured weights.
 """
 from __future__ import annotations
 

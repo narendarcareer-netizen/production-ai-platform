@@ -1,10 +1,9 @@
 """Per-API-key token-bucket rate limiter.
 
-In-memory and per-replica on purpose: this demonstrates the mechanism
-(burst allowance + steady refill + Retry-After) without pretending to be
-a distributed limiter. For multi-replica production you would move this
-to Redis (INCR + TTL) or your ingress controller — the interface here
-(`allow(key) -> (ok, retry_after)`) is the seam.
+In-memory and per-replica on purpose — it shows the mechanism (burst +
+refill + Retry-After) without pretending to be distributed. For real
+multi-replica limiting this moves to Redis or the ingress controller;
+`allow(key) -> (ok, retry_after)` is the seam.
 """
 from __future__ import annotations
 
@@ -12,8 +11,6 @@ import time
 
 
 class TokenBucket:
-    """One bucket: `capacity` burst tokens, refilled at `refill_per_sec`."""
-
     def __init__(self, capacity: float, refill_per_sec: float) -> None:
         self.capacity = capacity
         self.refill_per_sec = refill_per_sec
@@ -53,7 +50,4 @@ class RateLimiter:
         return bucket.try_consume()
 
     def bucket_count(self) -> int:
-        """How many keys currently have a bucket (operator visibility:
-        a sudden jump means many new API keys — or a key-spraying
-        client minting buckets to dodge per-key limits)."""
         return len(self._buckets)

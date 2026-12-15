@@ -1,15 +1,9 @@
-"""Production AI platform gateway.
+"""AI platform gateway: one front door for the portfolio's model services.
 
-One front door for the portfolio's model services:
-- POST /v1/classify  -> sentiment (Project 1 style)
-- POST /v1/chat      -> LLM chat (Project 3 style, OpenAI-shaped)
-
-Platform concerns handled here, once, instead of in every service:
-API-key auth, per-key rate limiting, weighted canary routing across
-model versions, per-backend circuit breakers with fallbacks,
-request-id propagation, and Prometheus metrics. Backends default to
-deterministic in-process mocks; set CLASSIFY_BACKEND_URL /
-CHAT_BACKEND_URL to proxy to the real services.
+POST /v1/classify -> sentiment, POST /v1/chat -> LLM chat. Auth, rate
+limiting, canary routing, circuit breakers, and metrics live here instead
+of in each service. Backends default to in-process mocks; set
+CLASSIFY_BACKEND_URL / CHAT_BACKEND_URL to proxy to real ones.
 """
 from __future__ import annotations
 
@@ -55,11 +49,8 @@ app = FastAPI(
 
 
 def _route_template(request: Request) -> str:
-    """Route template for metrics labels, e.g. '/v1/classify'.
-
-    Resolved after routing (inside call_next), so unknown paths collapse
-    to 'unmatched' instead of creating one series per probe URL.
-    """
+    """Route template for metric labels. Unknown paths collapse to
+    'unmatched' so probes can't create a series per URL."""
     route = request.scope.get("route")
     path = getattr(route, "path", None)
     return path if path else "unmatched"
@@ -89,10 +80,7 @@ async def request_context(request: Request, call_next):
     return response
 
 
-# ---------------------------------------------------------------- auth / limits
-
 def _authorize(route: str, api_key: str | None) -> str:
-    """Return the client id for rate limiting, or raise 401."""
     if not settings.auth_enabled:
         return "anonymous"
     if api_key is None or api_key not in settings.api_keys:
@@ -117,8 +105,6 @@ def _guard(route: str, api_key: str | None) -> str:
     _check_rate_limit(route, client_id)
     return client_id
 
-
-# ---------------------------------------------------------------- schemas
 
 class ClassifyRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
@@ -156,8 +142,6 @@ class ChatResponse(BaseModel):
     latency_ms: float
 
 
-# ---------------------------------------------------------------- endpoints
-
 @app.get("/")
 def root():
     return {
@@ -170,18 +154,13 @@ def root():
 
 @app.get("/health")
 def health():
-    """Liveness: the gateway process is up."""
     return {"status": "ok"}
 
 
 @app.get("/ready")
 def ready():
-    """Readiness: gateway up and no backend breaker is open.
-
-    A single open breaker means degraded, not down — but for a demo
-    platform, surfacing it as not-ready makes the failure visible to
-    Kubernetes instead of silently serving fallbacks.
-    """
+    """503 while any breaker is open, so Kubernetes sees the degradation
+    instead of the gateway quietly serving fallbacks."""
     metrics.publish_breaker_states(breakers)
     open_backends = [n for n, b in breakers.items() if b.state.value == "open"]
     if open_backends:
@@ -200,7 +179,6 @@ def version():
 
 @app.get("/platform/status")
 def platform_status():
-    """Operator view: backends, canary weights, breaker states."""
     metrics.publish_breaker_states(breakers)
     return {
         "auth_enabled": settings.auth_enabled,
@@ -227,11 +205,6 @@ def platform_status():
 
 @app.get("/v1/models")
 def list_models():
-    """Model versions currently receiving canary traffic, with shares.
-
-    Read-only operator view (like /platform/status): which versions the
-    weighted router can pick and what share of traffic each one gets.
-    """
     total = sum(settings.canary_weights.values())
     return {
         "models": [
@@ -278,12 +251,10 @@ async def classify(
     except backends.BackendError:
         breaker.record_failure()
         metrics.BACKEND_ERRORS_TOTAL.labels(backend="classify").inc()
-        # Count fallback-served responses separately from raw backend
-        # errors: "share of traffic on fallback" is the alertable
-        # user-impact signal, errors alone include breaker-open rejects
-        # that never reached a backend.
+        # Fallback share is the alertable signal; raw errors also count
+        # breaker-open rejects that never reached a backend.
         metrics.FALLBACK_TOTAL.labels(backend="classify").inc()
-        # Fallback: never fail the caller because a backend is down.
+        # Never fail the caller because a backend is down.
         label, confidence = backends.mock_classify(req.text)
         model_version = f"{backends.MOCK_CLASSIFIER_VERSION}+canary-{version}"
         served_by = "fallback"
@@ -292,12 +263,9 @@ async def classify(
     metrics.publish_breaker_states(breakers)
     metrics.REQUESTS_TOTAL.labels(route="classify", model_version=version, status=status).inc()
     metrics.REQUEST_LATENCY.labels(route="classify", model_version=version).observe(latency)
-    # Let clients/observability see the serving version without parsing
-    # the body (same value as the model_version field).
+    # Provenance in headers too — access logs capture headers far more
+    # often than bodies.
     response.headers["X-Model-Version"] = model_version
-    # Same idea for provenance: mock vs real backend vs fallback is the
-    # first thing to check when an answer looks wrong, and access logs
-    # capture headers far more often than bodies.
     response.headers["X-Served-By"] = served_by
     return ClassifyResponse(
         label=label,

@@ -10,8 +10,6 @@ from app.ratelimit import RateLimiter, TokenBucket
 from app.router import pick_version
 
 
-# ---------------------------------------------------------------- rate limiter
-
 def test_bucket_allows_burst_then_blocks():
     bucket = TokenBucket(capacity=3, refill_per_sec=0)
     assert [bucket.try_consume()[0] for _ in range(3)] == [True, True, True]
@@ -43,8 +41,6 @@ def test_limiter_bucket_count_tracks_distinct_keys():
     limiter.allow("bob")
     assert limiter.bucket_count() == 2
 
-
-# ---------------------------------------------------------------- circuit breaker
 
 def test_breaker_opens_after_threshold():
     breaker = CircuitBreaker(failure_threshold=3, reset_seconds=60)
@@ -85,8 +81,6 @@ def test_breaker_half_open_failure_reopens():
     assert breaker.state is BreakerState.OPEN
 
 
-# ---------------------------------------------------------------- canary router
-
 def test_router_is_deterministic_per_request_id():
     weights = {"v1": 90, "v2": 10}
     assert pick_version("req-123", weights) == pick_version("req-123", weights)
@@ -107,8 +101,6 @@ def test_router_rejects_empty_weights():
     with pytest.raises(ValueError):
         pick_version("x", {})
 
-
-# ---------------------------------------------------------------- config parsing
 
 def test_parse_keys_trims_and_drops_blanks():
     assert _parse_keys(" key-a ,key-b,, key-c ") == {"key-a", "key-b", "key-c"}
@@ -169,8 +161,6 @@ def test_settings_valid_numeric_env_is_used(monkeypatch):
     assert s.rate_limit_capacity == 50.0
     assert s.breaker_failure_threshold == 5
 
-
-# ---------------------------------------------------------------- mock backends
 
 def test_mock_classify_positive_negative_neutral():
     assert backends.mock_classify("I love this, it is great")[0] == "positive"

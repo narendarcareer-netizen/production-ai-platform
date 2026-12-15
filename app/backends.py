@@ -1,15 +1,10 @@
 """Model backends behind the gateway.
 
-Two modes per capability:
-- Mock (default): deterministic in-process stand-ins so the platform
-  runs anywhere — CI, a laptop, this demo. The mock classifier is a
-  small lexicon scorer; it is NOT a real model and says so in its
-  version string.
-- HTTP: when CLASSIFY_BACKEND_URL / CHAT_BACKEND_URL are set, calls
-  proxy to the real services (Project 1's /predict, Project 3's
-  OpenAI-compatible /v1/chat/completions). httpx runs with
-  trust_env=False so proxy env vars on the host can never hijack
-  cluster-internal calls (a bug Project 4's live smoke test caught).
+Default is a deterministic in-process mock per capability (a lexicon
+scorer, an echo chat) so the gateway runs anywhere. With
+CLASSIFY_BACKEND_URL / CHAT_BACKEND_URL set, calls proxy to the real
+services instead. httpx runs with trust_env=False so proxy env vars on
+the host can't hijack cluster-internal calls.
 """
 from __future__ import annotations
 
@@ -29,11 +24,10 @@ _NEGATIVE = {
 
 
 class BackendError(Exception):
-    """A backend call failed (network, timeout, or non-200 response)."""
+    pass
 
 
 def mock_classify(text: str) -> tuple[str, float]:
-    """Lexicon scorer: (label, confidence). Deterministic, dependency-free."""
     words = {w.strip(".,!?;:\"'()").lower() for w in text.split()}
     pos = len(words & _POSITIVE)
     neg = len(words & _NEGATIVE)
@@ -45,7 +39,6 @@ def mock_classify(text: str) -> tuple[str, float]:
 
 
 def mock_chat(messages: list[dict]) -> str:
-    """Deterministic echo-style reply from the last user message."""
     last_user = next(
         (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
         "",
@@ -54,7 +47,6 @@ def mock_chat(messages: list[dict]) -> str:
 
 
 async def http_classify(url: str, text: str, timeout: float) -> tuple[str, float, str]:
-    """Proxy to a Project-1-style service: POST {url}/predict."""
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
             resp = await client.post(f"{url}/predict", json={"text": text})
@@ -66,7 +58,6 @@ async def http_classify(url: str, text: str, timeout: float) -> tuple[str, float
 
 
 async def http_chat(url: str, messages: list[dict], model: str, timeout: float) -> str:
-    """Proxy to a Project-3-style service: POST {url}/v1/chat/completions."""
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
             resp = await client.post(

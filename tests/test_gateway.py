@@ -109,13 +109,12 @@ def test_inflight_gauge_returns_to_zero():
     client.post("/v1/classify", json={"text": "great"}, headers=KEY)
     text = client.get("/metrics").text
     assert "gateway_inflight_requests" in text
-    # During the scrape the only in-flight request is the scrape itself,
-    # so the gauge reads 1.0 in the exposition...
+    # The scrape itself is the only in-flight request, so the gauge
+    # reads 1.0 in the exposition...
     for line in text.splitlines():
         if line.startswith("gateway_inflight_requests "):
             assert float(line.split()[1]) == 1.0
-    # ...and once the scrape completes, the middleware finally-block has
-    # decremented it back to zero (no leaked increments).
+    # ...and drops back to zero once the scrape completes.
     assert metrics.INFLIGHT_REQUESTS._value.get() == 0.0
 
 

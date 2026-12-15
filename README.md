@@ -1,76 +1,116 @@
-# Production AI Platform — Gateway, CI/CD, Autoscaling
+# production-ai-platform
 
-The capstone of a 5-project AI Infrastructure portfolio: one production-style
-**gateway** in front of the earlier model services, with the platform concerns
-handled once, in one place — API-key auth, per-key rate limiting, weighted
-canary routing across model versions, per-backend circuit breakers with
-fallbacks, Prometheus metrics, a CI/CD pipeline, and Kubernetes autoscaling.
+I built this as the last piece of a five-project AI infrastructure
+portfolio. The earlier projects each stand on their own — a containerized
+inference service, Terraform for AWS, a vLLM setup, Prometheus/Grafana
+monitoring. This one ties them together: a single FastAPI gateway that sits
+in front of the model services and handles the boring platform work once,
+instead of every service re-implementing it.
+
+A request comes in, gets checked for an API key, gets rate-limited, gets
+assigned a model version by the canary router, and then goes to a backend —
+or to a fallback if that backend is having a bad day. Everything is counted
+in Prometheus along the way.
 
 ```
-  client ──► Ingress ──► ┌─────────────────────────────────────────┐
-              (nginx)    │  ai-platform-gateway (FastAPI, :8000)   │
-                         │  auth → rate limit → canary pick        │
-                         │  /v1/classify        /v1/chat           │
-                         │  /health /ready /platform/status        │
-                         │  /metrics (Prometheus)                  │
-                         └───────┬──────────────────┬──────────────┘
-                    circuit      │                  │  circuit
-                    breaker      ▼                  ▼  breaker
-                    ┌──────────────────┐  ┌──────────────────┐
-                    │ sentiment svc    │  │ LLM svc (vLLM)   │
-                    │ (Project 1)      │  │ (Project 3)      │
-                    └──────────────────┘  └──────────────────┘
-   HPA: 3→10 replicas on CPU/memory · PDB: ≥2 always up
-   CI: pytest + manifest validation · CD: image → GHCR (SHA-tagged)
+client ──► gateway (FastAPI, :8000) ──► classify backend (Project 1 style)
+              auth, rate limit,     └──► chat backend (Project 3 style)
+              canary, breakers,
+              metrics
 ```
 
-Backends default to **deterministic in-process mocks** (a lexicon classifier
-and an echo chat — honest stand-ins, not models) so the platform runs anywhere.
-Set `CLASSIFY_BACKEND_URL` / `CHAT_BACKEND_URL` and the same gateway proxies
-to the real services (Project 1's `/predict`, Project 3's
-`/v1/chat/completions`) with no code change.
+Out of the box there are no real backends. The classify endpoint runs a
+small lexicon scorer and the chat endpoint echoes your last message back.
+Those are stand-ins, and they say so (`mock-lexicon-v1`, `mock-echo-v1` in
+the response). The point is that the gateway runs anywhere — a laptop, CI —
+without needing a GPU or another service up. Point
+`CLASSIFY_BACKEND_URL` at a service that answers `POST /predict`, or
+`CHAT_BACKEND_URL` at an OpenAI-shaped `/v1/chat/completions`, and the same
+gateway proxies to them. No code change.
 
-## What it does
+## Running it
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /health` | Liveness probe — process is up |
-| `GET /ready` | Readiness probe — 503 if any backend circuit is open |
-| `GET /version` | Service version + uptime (rollout checks) |
-| `GET /platform/status` | Operator view: backend modes, canary weights, breaker states, rate-limit config |
-| `GET /v1/models` | Canary model versions with weights + traffic-share % |
-| `POST /v1/classify` | `{text}` → `{label, confidence, model_version, served_by, latency_ms}` (API key required) |
-| `POST /v1/chat` | `{messages:[{role,content}]}` → `{reply, model_version, served_by, latency_ms}` (API key required) |
-| `GET /metrics` | Prometheus: `gateway_requests_total{route,model_version,status}`, latency histogram, `gateway_rate_limited_total`, `gateway_auth_rejected_total`, `gateway_backend_errors_total`, `gateway_fallback_total{backend}`, `gateway_circuit_breaker_state`, `gateway_inflight_requests`, `gateway_rate_limiter_buckets` |
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+API_KEYS=demo-key uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
 
-`served_by` tells you who answered: `mock`, `backend`, or `fallback` (the
-backend failed or its circuit was open, so the mock answered instead of
-erroring the caller). Every response carries an `X-Request-ID` header, and
-classify/chat responses echo provenance in `X-Served-By` (plus the serving
-version in `X-Model-Version`) so access logs show it without bodies.
-`gateway_fallback_total` counts fallback-served responses per backend —
-the share of traffic on fallback is the user-impact alert signal.
+Then poke at it:
 
-## Platform features, honestly scoped
+```bash
+curl -s localhost:8000/health
+curl -s -X POST localhost:8000/v1/classify -H 'Content-Type: application/json' \
+  -H 'X-API-Key: demo-key' -d '{"text": "I love this, it is great"}'
+curl -s localhost:8000/platform/status
+API_KEY=demo-key ./scripts/smoke.sh
+```
 
-- **Auth** — `X-API-Key` against `API_KEYS` (comma-separated). Empty = auth
-  disabled for local dev, with a loud startup warning. Keys are never logged
-  or used as metric labels.
-- **Rate limiting** — per-key token bucket (`RATE_LIMIT_CAPACITY` burst,
-  `RATE_LIMIT_REFILL_PER_SEC` steady). Over limit → `429` + `Retry-After`.
-  In-memory/per-replica by design: production multi-replica limiting belongs
-  in Redis or the ingress controller; `RateLimiter.allow()` is the seam.
-- **Canary routing** — `CANARY_WEIGHTS="v1=90,v2=10"` splits traffic across
-  model versions by a stable hash of the request id (same id → same version,
-  retry-safe). Ship v2 at 10%, compare its `gateway_requests_total` /
-  latency split, then raise it. Roll back by editing the ConfigMap.
-- **Circuit breakers** — per backend: open after `BREAKER_FAILURE_THRESHOLD`
-  consecutive failures, one trial call after `BREAKER_RESET_SECONDS`.
-  While open, callers get the fallback immediately instead of timeouts.
-- **Autoscaling** — HPA 3→10 replicas at 70% CPU / 80% memory with a
-  5-minute scale-down stabilization window; PDB keeps ≥2 pods during drains.
+The smoke script checks the 401 path, classify, chat, status, and that the
+metrics endpoint has the gateway series in it. If you'd rather see the
+metrics in Prometheus, `docker compose up --build` brings up the gateway on
+:8000 and Prometheus on :9090 — query `gateway_requests_total`.
+
+Tests are just `pytest -q` (37 tests: the token bucket, breaker state
+machine, canary hashing, config parsing, and the gateway endpoints end to
+end through the mock backends).
+
+## How the gateway pieces work
+
+**Auth** is an `X-API-Key` header checked against `API_KEYS`. If
+`API_KEYS` is empty, auth is off and the gateway logs a warning at startup —
+that's for local dev only. Keys never end up in logs or metric labels.
+
+**Rate limiting** is a token bucket per API key: burst up to
+`RATE_LIMIT_CAPACITY` (20 by default), refilling at
+`RATE_LIMIT_REFILL_PER_SEC` (5). Over the limit you get a 429 with
+`Retry-After`. The buckets live in memory, which means per-replica — fine
+for this scale, wrong for a real multi-replica deployment. `RateLimiter`
+in `app/ratelimit.py` is the seam where Redis or the ingress controller
+would take over.
+
+**Canary routing** splits traffic across model versions by weight —
+`CANARY_WEIGHTS="v1=90,v2=10"` sends roughly 10% to v2. The pick is a
+SHA-256 hash of the request id, so the same request id always lands on the
+same version. That matters for retries: a retried request doesn't flip
+versions mid-flight. To roll out, raise v2's weight and watch its latency
+and error split in the metrics; to roll back, set it to 0. In Kubernetes
+that's a ConfigMap edit, no redeploy.
+
+**Circuit breakers** sit in front of each backend. Three consecutive
+failures (configurable) and the breaker opens; after 30 seconds it lets one
+trial call through. While it's open, callers don't wait on timeouts — they
+get the mock fallback immediately, with `"served_by": "fallback"` in the
+response so it's obvious what happened. That field is the first thing I
+check when an answer looks wrong, which is also why it's echoed in the
+`X-Served-By` header (along with `X-Model-Version` and `X-Request-ID`) —
+access logs tend to capture headers, not bodies.
+
+One design choice worth knowing: `/ready` returns 503 while any breaker is
+open. The gateway could keep serving fallbacks and call itself ready, but
+then Kubernetes would never see the degradation. I'd rather have the
+failure visible. `/health` stays a plain liveness check, and
+`/platform/status` gives the operator view — backend modes, canary
+weights, breaker states, bucket count.
+
+**Metrics** are on `/metrics` in Prometheus format. The ones I actually
+look at: `gateway_requests_total{route,model_version,status}` for the
+canary split, `gateway_fallback_total{backend}` for how much traffic is
+being served by fallbacks (that's the user-impact signal — raw backend
+errors include breaker-open rejects that never reached a backend),
+`gateway_circuit_breaker_state`, and the rate-limit/auth rejection
+counters. HTTP latency is recorded per route template, and unknown paths
+collapse into `route="unmatched"` so a port scan can't create a new time
+series per URL.
+
+Endpoints, briefly: `GET /health`, `/ready`, `/version`,
+`/platform/status`, `/v1/models` (canary versions with traffic shares),
+`/metrics`, and the two that need a key — `POST /v1/classify` with
+`{"text": ...}` and `POST /v1/chat` with `{"messages": [...]}`.
 
 ## Configuration
+
+Everything is environment variables, with defaults that work locally.
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -84,31 +124,20 @@ the share of traffic on fallback is the user-impact alert signal.
 | `BREAKER_FAILURE_THRESHOLD` | `3` | Failures before a circuit opens |
 | `BREAKER_RESET_SECONDS` | `30` | Open → half-open trial delay |
 
-## Run it locally
+Bad values fall back to the defaults instead of crashing at startup. A typo
+in a ConfigMap (`RATE_LIMIT_CAPACITY=abc`) shouldn't take the gateway down
+— it starts with the safe value and you notice from behavior, not from a
+CrashLoopBackOff.
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-API_KEYS=demo-key uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
+## Kubernetes
 
-```bash
-curl -s localhost:8000/health
-curl -s -X POST localhost:8000/v1/classify -H 'Content-Type: application/json' \
-  -H 'X-API-Key: demo-key' -d '{"text": "I love this, it is great"}'
-# {"label":"positive","confidence":0.75,"model_version":"mock-lexicon-v1+canary-v1","served_by":"mock",...}
-curl -s localhost:8000/platform/status
-API_KEY=demo-key ./scripts/smoke.sh   # full smoke: 401 check, classify, chat, metrics
-```
+The manifests in `k8s/` run the gateway with 3 replicas, an HPA scaling to
+10 at 70% CPU / 80% memory (with a 5-minute scale-down stabilization window
+so it doesn't flap), and a PodDisruptionBudget keeping at least 2 pods up
+during drains. Probes hit `/health` and `/ready`. There's also an optional
+ingress and a default-deny NetworkPolicy with allowances for the gateway.
 
-Or the whole stack with Prometheus:
-
-```bash
-docker compose up --build
-# gateway :8000, Prometheus :9090 → query gateway_requests_total
-```
-
-## Deploy to Kubernetes (kind / minikube)
+On kind, roughly:
 
 ```bash
 docker build -t production-ai-platform:latest .
@@ -118,70 +147,51 @@ kubectl apply -f k8s/namespace.yaml -f k8s/configmap.yaml
 kubectl -n ai-platform create secret generic ai-platform-secrets \
   --from-literal=API_KEYS="key-one,key-two"
 kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml -f k8s/hpa.yaml -f k8s/pdb.yaml
-kubectl -n ai-platform get pods -l app=ai-platform-gateway
 kubectl -n ai-platform port-forward svc/ai-platform-gateway 8080:80
 curl -s localhost:8080/health
 ```
 
-Optional: `k8s/ingress.yaml` (needs ingress-nginx) and
-`k8s/networkpolicy.yaml` (default-deny + gateway allowances). To front the
-real services, set `CLASSIFY_BACKEND_URL` / `CHAT_BACKEND_URL` in
-`k8s/configmap.yaml` to their in-cluster Service URLs.
+To front the real services in-cluster, set `CLASSIFY_BACKEND_URL` /
+`CHAT_BACKEND_URL` in `k8s/configmap.yaml` to their Service URLs. If the
+HPA shows `<unknown>`, metrics-server isn't installed in the cluster.
 
 ## CI/CD
 
-- **CI** (`.github/workflows/ci.yml`): pytest + Kubernetes manifest YAML
-  validation on every push/PR.
-- **CD** (`.github/workflows/cd.yml`): builds the image and pushes it to
-  GHCR tagged with the git SHA on merge to `main`. The deploy job is
-  commented out on purpose — this portfolio has no live cluster wired up,
-  and a pipeline that pretends to deploy would be dishonest. The file
-  shows exactly what to uncomment (kubeconfig secret + `kubectl set image`
-  + rollout status) to make it real.
+CI runs pytest and validates the Kubernetes YAML on every push and PR. CD
+builds the image and pushes it to GHCR tagged with the git SHA on merge to
+main. The deploy job in `cd.yml` is commented out on purpose — there's no
+live cluster wired up for this portfolio, and I'd rather show the exact
+steps (`kubectl set image` + rollout status, with a kubeconfig secret) than
+have a pipeline pretend to deploy.
 
-## Tests
+## Where to look in the code
 
-```bash
-pytest -q
-# 33 passed
-```
+`app/main.py` is the gateway itself — middleware, auth, endpoints, and the
+fallback logic. The pieces it leans on are small and separate:
+`app/router.py` (canary hashing, ~20 lines), `app/breaker.py`,
+`app/ratelimit.py`, `app/backends.py` (mocks plus the httpx proxies —
+note `trust_env=False`, so proxy env vars on the host can't hijack
+cluster-internal calls; that one bit me in an earlier project),
+`app/metrics.py`, and `app/config.py` for the env parsing.
 
-Covers: token-bucket burst/refill/per-key isolation, breaker
-open/half-open/recover/re-open, canary determinism + weight distribution,
-mock backends, auth 401s, 429 + `Retry-After`, metrics exposure, and
-canary stability per request id.
+## Limits, honestly
 
-## Troubleshooting
+This is a portfolio-scale build. I developed and tested it locally; the
+tests pass and the smoke script runs clean against a local server, and I
+verified the breaker fallback by pointing the classify backend at a dead
+port. But `docker build` and `kubectl apply` were not run on the VM I
+built this on — no Docker or cluster there — so treat the compose and
+Kubernetes paths as written-and-YAML-validated rather than battle-tested.
+The rate limiter is per-replica (see above), the mocks are not models, and
+there's no persistence, no per-key quotas beyond the bucket, and no TLS
+termination in the gateway itself (that's the ingress's job). If a backend
+is down you get a fallback answer, not an error — that's deliberate here,
+but it's a trade-off worth thinking about before copying the pattern.
 
-| Symptom | Likely cause |
-|---|---|
-| `401 missing or invalid API key` | `API_KEYS` is set but the `X-API-Key` header is missing/wrong |
-| `429 rate limit exceeded` | Key exhausted its bucket — wait for `Retry-After`, or raise `RATE_LIMIT_*` |
-| `served_by: "fallback"` | Backend URL unreachable or circuit open — check `/platform/status` breaker state |
-| `/ready` returns 503 | A circuit breaker is open; it half-opens after `BREAKER_RESET_SECONDS` |
-| HPA shows `<unknown>` | metrics-server not installed in the cluster |
-| Canary split looks off | Weights are per request-id hash; small samples are noisy — check `/metrics` over more traffic |
+## The rest of the portfolio
 
-## Verified on this build
-
-- `pytest`: **37/37 pass** (unit + gateway integration).
-- Live smoke: server booted, 401 without a key, classify/chat answered,
-  `/platform/status` and `/metrics` correct (`scripts/smoke.sh` → SMOKE OK).
-  `gateway_http_request_duration_seconds` publishes per route template
-  (unknown paths collapse to `unmatched`); classify/chat responses carry
-  the serving version in the `X-Model-Version` header.
-- Circuit-breaker fallback verified live: with `CLASSIFY_BACKEND_URL`
-  pointed at a dead port, calls returned `served_by: "fallback"`, the
-  breaker opened, and `/ready` went 503.
-- K8s manifests, compose file, and workflows: YAML-validated (13 files).
-- `docker build` / `kubectl apply` / GHCR push were **not** run in this
-  environment (no Docker or cluster here) — run them on your own machine
-  with the commands above.
-
-## The portfolio
-
-1. `ai-fastapi-docker-k8s` — containerized inference service (Docker + K8s)
+1. `ai-fastapi-docker-k8s` — containerized inference service
 2. `aws-ai-infrastructure-terraform` — VPC/EKS/IAM/ECR/S3 with Terraform
 3. `gpu-llm-inference-vllm` — GPU LLM serving with vLLM
 4. `ai-infrastructure-monitoring` — Prometheus/Grafana observability
-5. **`production-ai-platform`** (this repo) — gateway + CI/CD + autoscaling
+5. `production-ai-platform` — this repo

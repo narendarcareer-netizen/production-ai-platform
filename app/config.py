@@ -1,8 +1,7 @@
 """Gateway configuration, all from environment variables.
 
-Every knob has a safe local-dev default so `uvicorn app.main:app` works
-with zero setup. In Kubernetes these come from the ConfigMap/Secret in
-k8s/ — see README "Configuration".
+Defaults are safe for local dev, so `uvicorn app.main:app` works with no
+setup. In Kubernetes these come from the ConfigMap/Secret in k8s/.
 """
 from __future__ import annotations
 
@@ -15,14 +14,8 @@ def _parse_keys(raw: str) -> frozenset[str]:
 
 
 def _parse_float(name: str, default: float, minimum: float) -> float:
-    """Read a float env var, falling back to `default` on junk or
-    out-of-range values.
-
-    A typo in a ConfigMap (RATE_LIMIT_CAPACITY=abc) must not crash the
-    gateway at import time — it should start with the safe default and
-    let the operator notice the misconfiguration from behaviour, not
-    from a CrashLoopBackOff.
-    """
+    """Float env var with fallback. A typo'd ConfigMap value should start
+    the gateway on the safe default, not crash it at import."""
     raw = os.environ.get(name, "")
     if not raw.strip():
         return default
@@ -34,7 +27,6 @@ def _parse_float(name: str, default: float, minimum: float) -> float:
 
 
 def _parse_int(name: str, default: int, minimum: int) -> int:
-    """Integer twin of _parse_float (same fallback contract)."""
     raw = os.environ.get(name, "")
     if not raw.strip():
         return default
@@ -65,12 +57,10 @@ def _parse_weights(raw: str, default: dict[str, int]) -> dict[str, int]:
 
 @dataclass
 class Settings:
-    # Comma-separated API keys. Empty = auth disabled (local dev only —
-    # the gateway logs a loud warning at startup in that mode).
+    # Empty = auth disabled (local dev only; startup logs a warning).
     api_keys: frozenset[str] = field(
         default_factory=lambda: _parse_keys(os.environ.get("API_KEYS", ""))
     )
-    # Token bucket per API key: burst capacity + refill rate (tokens/sec).
     rate_limit_capacity: float = field(
         default_factory=lambda: _parse_float("RATE_LIMIT_CAPACITY", 20.0, minimum=1.0)
     )
@@ -83,7 +73,7 @@ class Settings:
             os.environ.get("CANARY_WEIGHTS", ""), {"v1": 90, "v2": 10}
         )
     )
-    # Optional real backends. Empty = in-process mock (dev/CI/demo).
+    # Optional real backends. Empty = in-process mock.
     classify_backend_url: str = os.environ.get("CLASSIFY_BACKEND_URL", "").rstrip("/")
     chat_backend_url: str = os.environ.get("CHAT_BACKEND_URL", "").rstrip("/")
     backend_timeout_seconds: float = field(

@@ -1,11 +1,9 @@
 """Circuit breaker for backend calls.
 
-Closed -> (N consecutive failures) -> Open -> (reset window passes) ->
+Closed -> N consecutive failures -> Open -> reset window passes ->
 Half-open (one trial call) -> Closed on success, Open again on failure.
-
-While Open the gateway answers immediately with a fallback instead of
-piling timeouts onto a dead backend — the difference between a degraded
-feature and a cascading outage.
+While open, the gateway serves the fallback instead of stacking
+timeouts on a dead backend.
 """
 from __future__ import annotations
 
@@ -37,7 +35,6 @@ class CircuitBreaker:
         return self._state
 
     def allow(self) -> bool:
-        """True if a call may proceed (closed, or the half-open trial)."""
         return self.state is not BreakerState.OPEN
 
     def record_success(self) -> None:

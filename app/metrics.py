@@ -1,9 +1,8 @@
 """Prometheus metrics for the gateway.
 
-Labels are deliberately low-cardinality (route, model version, status
-class) — never API keys or request ids, which would explode the series
-count. Per-version latency/error splits are what make canary rollouts
-safe to judge.
+Labels stay low-cardinality (route, model version, status) — never API
+keys or request ids. The per-version splits are what make canary
+rollouts judgeable.
 """
 from __future__ import annotations
 
