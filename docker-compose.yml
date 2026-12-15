@@ -1,0 +1,29 @@
+# Local full-stack demo: gateway + Prometheus scraping it.
+# Usage: docker compose up --build
+#   gateway:    http://localhost:8000/health
+#   prometheus: http://localhost:9090  (query: gateway_requests_total)
+services:
+  gateway:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # Demo key only — set real keys via your secret manager in production.
+      API_KEYS: "demo-key"
+      CANARY_WEIGHTS: "v1=90,v2=10"
+      RATE_LIMIT_CAPACITY: "20"
+      RATE_LIMIT_REFILL_PER_SEC: "5"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - gateway

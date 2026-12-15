@@ -1,0 +1,21 @@
+# Requires an ingress controller (e.g. ingress-nginx) in the cluster.
+# Replace the host with your domain and add TLS via cert-manager in real
+# deployments.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ai-platform-gateway
+  namespace: ai-platform
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ai.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ai-platform-gateway
+                port:
+                  number: 80

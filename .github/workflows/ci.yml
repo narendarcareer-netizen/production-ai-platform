@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run tests
+        run: pytest -q
+      - name: Validate Kubernetes manifests
+        run: |
+          pip install pyyaml
+          python -c "
+          python -c "
+          import glob, yaml
+          for path in sorted(glob.glob('k8s/*.yaml')):
+              docs = list(yaml.safe_load_all(open(path)))
+              assert all(d is not None for d in docs), path
+              print(f'{path}: {len(docs)} doc(s) OK')
+          "

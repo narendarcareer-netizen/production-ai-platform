@@ -1,0 +1,12 @@
+[project]
+name = "production-ai-platform"
+version = "1.0.0"
+description = "Production-style AI platform gateway: API-key auth, rate limiting, canary routing, circuit breakers, Prometheus metrics, CI/CD + autoscaling"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+# Let plain `pytest` (as CI runs it) import the app package from the repo
+# root. Without this, only `python -m pytest` works, because the console
+# script does not put the working directory on sys.path.
+pythonpath = ["."]
+testpaths = ["tests"]

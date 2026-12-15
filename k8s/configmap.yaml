@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-platform-config
+  namespace: ai-platform
+data:
+  # Canary rollout knob: start a new model at v2=10, watch
+  # gateway_requests_total{model_version="v2"} error/latency splits,
+  # then raise it. Roll back by setting v2=0 — no redeploy needed.
+  CANARY_WEIGHTS: "v1=90,v2=10"
+  RATE_LIMIT_CAPACITY: "20"
+  RATE_LIMIT_REFILL_PER_SEC: "5"
+  BREAKER_FAILURE_THRESHOLD: "3"
+  BREAKER_RESET_SECONDS: "30"
+  BACKEND_TIMEOUT_SECONDS: "5"
+  # Point these at the real services when they run in-cluster, e.g.
+  # CLASSIFY_BACKEND_URL: "http://ai-inference.ai.svc.cluster.local"
+  # CHAT_BACKEND_URL: "http://llm-inference.ai.svc.cluster.local:8000"
+  CLASSIFY_BACKEND_URL: ""
+  CHAT_BACKEND_URL: ""

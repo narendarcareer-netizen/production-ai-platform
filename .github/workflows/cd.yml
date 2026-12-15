@@ -1,0 +1,49 @@
+name: CD
+
+# Build + publish the gateway image on every merge to main, tagged with
+# the git SHA (immutable — never deploy a floating `latest` to prod).
+# The deploy step is intentionally manual: this portfolio has no live
+# cluster wired up, and a deploy job that pretends to deploy would be
+# dishonest. To make it real: add a kubeconfig secret (KUBE_CONFIG),
+# uncomment the deploy job, and point kubectl at your cluster.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+
+  # deploy:
+  #   needs: build-and-push
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - name: Deploy to Kubernetes
+  #       env:
+  #         KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+  #       run: |
+  #         echo "$KUBE_CONFIG" | base64 -d > kubeconfig
+  #         export KUBECONFIG=kubeconfig
+  #         kubectl -n ai-platform set image deployment/ai-platform-gateway \
+  #           gateway=ghcr.io/${{ github.repository }}:${{ github.sha }}
+  #         kubectl -n ai-platform rollout status deployment/ai-platform-gateway

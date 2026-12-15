@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-platform-gateway
+  namespace: ai-platform
+  labels:
+    app: ai-platform-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: ai-platform-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
