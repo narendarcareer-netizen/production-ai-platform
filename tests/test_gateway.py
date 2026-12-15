@@ -207,3 +207,31 @@ def test_http_duration_histogram_by_route_template():
         for line in count_lines
     )
     assert not any("/no-such-path-xyz" in line for line in text.splitlines())
+
+def test_unhandled_error_counted_as_500(monkeypatch):
+    from app import backends
+
+    def explode(text):
+        raise RuntimeError("mock exploded")
+
+    monkeypatch.setattr(backends, "mock_classify", explode)
+    quiet_client = TestClient(app, raise_server_exceptions=False)
+    resp = quiet_client.post(
+        "/v1/classify", json={"text": "great"}, headers={"X-API-Key": "key-b"}
+    )
+    assert resp.status_code == 500
+    text = client.get("/metrics").text
+    assert any(
+        line.startswith("gateway_http_request_duration_seconds_count")
+        and 'route="/v1/classify"' in line
+        and 'status="500"' in line
+        for line in text.splitlines()
+    )
+
+def test_chat_rejects_blank_message_content():
+    resp = client.post(
+        "/v1/chat",
+        json={"messages": [{"role": "user", "content": "   "}]},
+        headers=KEY_B,
+    )
+    assert resp.status_code == 422

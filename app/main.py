@@ -64,6 +64,20 @@ async def request_context(request: Request, call_next):
     metrics.INFLIGHT_REQUESTS.inc()
     try:
         response = await call_next(request)
+    except Exception:
+        # Count the 500 before it propagates, or the duration histogram
+        # only ever sees requests that succeeded and a crash loop looks
+        # like a traffic drop instead of an error spike.
+        metrics.HTTP_REQUEST_DURATION.labels(
+            route=_route_template(request),
+            method=request.method,
+            status="500",
+        ).observe(time.perf_counter() - started)
+        logger.exception(
+            "request_id=%s method=%s path=%s status=500 unhandled error",
+            request_id, request.method, request.url.path,
+        )
+        raise
     finally:
         metrics.INFLIGHT_REQUESTS.dec()
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -128,6 +142,15 @@ class ClassifyResponse(BaseModel):
 class ChatMessage(BaseModel):
     role: str = Field(..., pattern="^(system|user|assistant)$")
     content: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def content_must_not_be_blank(cls, value: str) -> str:
+        # min_length=1 lets "   " through; a whitespace-only turn is
+        # just an empty message with extra steps.
+        if not value.strip():
+            raise ValueError("content must not be blank")
+        return value
 
 
 class ChatRequest(BaseModel):
