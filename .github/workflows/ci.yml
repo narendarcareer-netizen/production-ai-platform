@@ -22,7 +22,6 @@ jobs:
         run: |
           pip install pyyaml
           python -c "
-          python -c "
           import glob, yaml
           for path in sorted(glob.glob('k8s/*.yaml')):
               docs = list(yaml.safe_load_all(open(path)))
